@@ -1,0 +1,75 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Distribution / packaging
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Node.js dependencies and build outputs
+node_modules/
+frontend/node_modules/
+frontend/dist/
+.pnpm-store/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Environment and sensitive configuration files
+# Ignore all .env files and variants (.env, .env.local, .env.development, .env.production, etc.)
+.env
+.env.*
+*.env
+# Explicitly keep .env.example tracked for repository setup and onboarding
+!.env.example
+
+# SQLite and local databases
+*.db
+*.sqlite
+*.sqlite3
+backend/*.db
+enterprise_ops.db
+
+# Unit test, coverage reports, and logs
+.pytest_cache/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.log
+
+# Scratch scripts and temporary test/audit artifacts
+scratch/
+
+# IDE and Editor configurations
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
