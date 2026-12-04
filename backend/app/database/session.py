@@ -19,7 +19,7 @@ def set_sqlite_pragma(dbapi_connection, connection_record):
 def create_db_engine(database_url: str | None = None, echo: bool | None = None) -> Engine:
     """Create a SQLAlchemy engine configured for SQLite or PostgreSQL."""
     settings = get_settings()
-    url = database_url or settings.DATABASE_URL
+    url = (database_url or settings.DATABASE_URL).strip()
     if url.startswith("postgres://"):
         url = url.replace("postgres://", "postgresql://", 1)
     echo_setting = echo if echo is not None else settings.SQL_ECHO

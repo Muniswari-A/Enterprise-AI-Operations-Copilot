@@ -1,3 +1,4 @@
+import re
 from functools import lru_cache
 from typing import Optional
 from pydantic import model_validator
@@ -84,7 +85,7 @@ class Settings(BaseSettings):
 
     @property
     def is_sqlite(self) -> bool:
-        return self.DATABASE_URL.startswith("sqlite")
+        return self.DATABASE_URL.strip().lower().startswith("sqlite")
 
     @property
     def async_database_url(self) -> str:
@@ -97,10 +98,24 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
-        if self.ENVIRONMENT.lower() == "production":
+        if self.ENVIRONMENT.strip().lower() == "production":
             if len(self.JWT_SECRET_KEY) < 32 or "insecure-dev-secret-key" in self.JWT_SECRET_KEY:
                 raise ValueError(
                     "Production security failure: JWT_SECRET_KEY must be a secure random key of at least 32 characters."
+                )
+
+            db_url = (self.DATABASE_URL or "").strip()
+            if "DATABASE_URL" not in self.model_fields_set or not db_url:
+                raise ValueError(
+                    "Production configuration failure: DATABASE_URL must be explicitly set and non-empty when ENVIRONMENT=production."
+                )
+            if db_url.lower().startswith("sqlite"):
+                raise ValueError(
+                    "Production configuration failure: SQLite DATABASE_URL is not allowed when ENVIRONMENT=production."
+                )
+            if not re.match(r"^(postgres|postgresql)(\+[a-z0-9_]+)?://", db_url.lower()):
+                raise ValueError(
+                    "Production configuration failure: DATABASE_URL must use a PostgreSQL connection scheme in production."
                 )
         return self
 
