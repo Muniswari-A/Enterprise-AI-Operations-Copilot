@@ -119,7 +119,7 @@ class Settings(BaseSettings):
                     "Production security failure: JWT_SECRET_KEY must be a secure random key of at least 32 characters."
                 )
 
-            db_url = (self.DATABASE_URL or "").strip()
+            db_url = (self.DATABASE_URL or "").strip().strip("\"'").strip()
             if "DATABASE_URL" not in self.model_fields_set or not db_url:
                 raise ValueError(
                     "Production configuration failure: DATABASE_URL must be explicitly set and non-empty when ENVIRONMENT=production."
@@ -132,6 +132,7 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "Production configuration failure: DATABASE_URL must use a PostgreSQL connection scheme in production."
                 )
+            self.DATABASE_URL = db_url
         return self
 
     model_config = SettingsConfigDict(

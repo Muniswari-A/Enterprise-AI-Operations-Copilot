@@ -89,3 +89,32 @@ def test_unhandled_500_preserves_cors_headers():
         assert res.headers.get("access-control-allow-origin") == "http://localhost:3000"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_database_operational_error_returns_503_with_cors_headers():
+    """Verify SQLAlchemy OperationalError returns sanitized 503 JSON with CORS headers."""
+    from fastapi.testclient import TestClient
+    from sqlalchemy.exc import OperationalError
+    from app.main import app
+    from app.database.session import get_db
+
+    def _db_operational_failure():
+        raise OperationalError("SELECT 1", {}, Exception("simulated secret password authentication failed"))
+        yield  # pragma: no cover
+
+    app.dependency_overrides[get_db] = _db_operational_failure
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        res = client.post(
+            "/api/v1/auth/login",
+            headers={"Origin": "http://localhost:3000"},
+            json={"email": "test@enterprise.com", "password": "Password@123"},
+        )
+        assert res.status_code == 503
+        assert res.json() == {
+            "detail": "Database service is temporarily unavailable. Please try again shortly."
+        }
+        assert "password" not in res.text.lower()
+        assert res.headers.get("access-control-allow-origin") == "http://localhost:3000"
+    finally:
+        app.dependency_overrides.clear()

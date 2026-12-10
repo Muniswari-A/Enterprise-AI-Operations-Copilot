@@ -8,6 +8,7 @@ builtins.Optional = typing.Optional
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import OperationalError
 from app.api.v1 import api_v1_router
 from app.core.config import get_settings
 
@@ -21,11 +22,24 @@ app = FastAPI(
 )
 
 # Inner exception-to-JSON middleware registered BEFORE CORSMiddleware so CORSMiddleware
-# wraps it on the outside and attaches Access-Control-Allow-Origin headers even on HTTP 500.
+# wraps it on the outside and attaches Access-Control-Allow-Origin headers even on HTTP 500/503.
 @app.middleware("http")
 async def catch_unhandled_exceptions_middleware(request: Request, call_next):
     try:
         return await call_next(request)
+    except OperationalError as exc:
+        orig_name = type(exc.orig).__name__ if getattr(exc, "orig", None) is not None else "Unknown"
+        logger.error(
+            "Database operational error during %s %s (%s: %s)",
+            request.method,
+            request.url.path,
+            type(exc).__name__,
+            orig_name,
+        )
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Database service is temporarily unavailable. Please try again shortly."},
+        )
     except Exception:
         logger.exception("Unhandled error during %s %s", request.method, request.url.path)
         return JSONResponse(

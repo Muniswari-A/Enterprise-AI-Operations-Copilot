@@ -123,3 +123,66 @@ class TestDatabaseConfigurationHardening:
         explicit_dev = Settings(_env_file=None)
         assert explicit_dev.is_sqlite is True
         assert explicit_dev.DATABASE_URL == "sqlite:///./custom_dev.db"
+
+    def test_production_quoted_postgresql_url_stripped_and_normalized(self, monkeypatch):
+        """Production strips accidental surrounding quotes and normalizes to psycopg v3."""
+        monkeypatch.setenv("ENVIRONMENT", "production")
+        monkeypatch.setenv("JWT_SECRET_KEY", self.VALID_PROD_JWT)
+        monkeypatch.setenv(
+            "DATABASE_URL",
+            '"postgresql://user:pass@ep-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require"',
+        )
+
+        settings = Settings(_env_file=None)
+        assert not settings.DATABASE_URL.startswith('"')
+        assert not settings.DATABASE_URL.endswith('"')
+
+        engine = create_db_engine(database_url=settings.DATABASE_URL)
+        try:
+            assert engine.dialect.name == "postgresql"
+            assert engine.dialect.driver == "psycopg"
+            assert engine.pool.size() == 5
+            assert engine.pool._max_overflow == 10
+        finally:
+            engine.dispose()
+
+    def test_postgresql_sslmode_and_timeout_defaults(self, monkeypatch):
+        """Remote PostgreSQL URLs default to sslmode=require and connect_timeout=10."""
+        captured = {}
+
+        def fake_create_engine(url, **kwargs):
+            captured["url"] = url
+            captured["kwargs"] = kwargs
+            return object()
+
+        monkeypatch.setattr("app.database.session.create_engine", fake_create_engine)
+
+        create_db_engine("postgresql://user:pass@ep-pooler.us-east-2.aws.neon.tech/neondb")
+        assert captured["url"].startswith("postgresql+psycopg://")
+        assert captured["kwargs"]["connect_args"] == {"connect_timeout": 10, "sslmode": "require"}
+        assert captured["kwargs"]["pool_pre_ping"] is True
+        assert captured["kwargs"]["pool_size"] == 5
+        assert captured["kwargs"]["max_overflow"] == 10
+
+        create_db_engine("postgresql://user:pass@localhost:5432/neondb")
+        assert captured["kwargs"]["connect_args"] == {"connect_timeout": 10}
+
+
+def test_get_db_rolls_back_on_exception(monkeypatch):
+    """Ensure get_db rolls back uncommitted work and still closes the session on exception."""
+    events = []
+
+    class DummySession:
+        def rollback(self):
+            events.append("rollback")
+
+        def close(self):
+            events.append("close")
+
+    monkeypatch.setattr("app.database.session.SessionLocal", lambda: DummySession())
+    gen = get_db()
+    next(gen)
+    with pytest.raises(RuntimeError, match="boom"):
+        gen.throw(RuntimeError("boom"))
+
+    assert events == ["rollback", "close"]

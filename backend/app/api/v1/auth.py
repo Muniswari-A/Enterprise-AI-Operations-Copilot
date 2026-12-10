@@ -78,7 +78,7 @@ def login(
             )
             db.commit()
         except Exception:
-            pass
+            db.rollback()
         return tokens
     except HTTPException:
         login_rate_limiter.record_failure(rate_key)
@@ -137,7 +137,7 @@ def logout(
             )
             db.commit()
         except Exception:
-            pass
+            db.rollback()
     return MessageResponse(message="Successfully logged out and session revoked.")
 
 
