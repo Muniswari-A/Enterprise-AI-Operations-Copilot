@@ -1,14 +1,17 @@
 
+import logging
 import os
 import builtins
 import typing
 builtins.Optional = typing.Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from app.api.v1 import api_v1_router
 from app.core.config import get_settings
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
 
 app = FastAPI(
@@ -17,11 +20,26 @@ app = FastAPI(
     version="1.0.0"
 )
 
+# Inner exception-to-JSON middleware registered BEFORE CORSMiddleware so CORSMiddleware
+# wraps it on the outside and attaches Access-Control-Allow-Origin headers even on HTTP 500.
+@app.middleware("http")
+async def catch_unhandled_exceptions_middleware(request: Request, call_next):
+    try:
+        return await call_next(request)
+    except Exception:
+        logger.exception("Unhandled error during %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error."},
+        )
+
+
 # Configure Cross-Origin Resource Sharing (CORS)
 # Strictly uses explicit origins from ALLOWED_ORIGINS (no wildcard '*' with credentials)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
+    allow_origin_regex=settings.cors_origin_regex,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],

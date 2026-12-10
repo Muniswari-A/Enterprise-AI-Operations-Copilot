@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     # CORS & Frontend Origins Configuration
     # Comma-separated list of allowed frontend origins (e.g. "http://localhost:3000,https://app.vercel.app")
     ALLOWED_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173"
+    # Optional regex for dynamic deployment preview origins (e.g. "https://my-app-[a-z0-9-]+\\.vercel\\.app")
+    ALLOWED_ORIGIN_REGEX: Optional[str] = None
 
     # Security & JWT Configuration
     JWT_SECRET_KEY: str = "insecure-dev-secret-key-change-in-production-min-32-chars-long"
@@ -70,18 +72,31 @@ class Settings(BaseSettings):
     def cors_origins(self) -> list[str]:
         """
         Parses ALLOWED_ORIGINS into a clean list of allowed CORS origins.
-        Strictly strips trailing slashes and excludes unrestricted '*' wildcards
-        to ensure compliance with allow_credentials=True.
+        Strips whitespace, accidental quotes/brackets, trailing slashes, and excludes
+        unrestricted '*' wildcards to ensure compliance with allow_credentials=True.
         """
         if not self.ALLOWED_ORIGINS:
             return ["http://localhost:3000", "http://127.0.0.1:3000"]
         if isinstance(self.ALLOWED_ORIGINS, list):
             raw = self.ALLOWED_ORIGINS
         else:
-            raw = [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
+            raw_str = self.ALLOWED_ORIGINS.strip().lstrip("[").rstrip("]")
+            raw = [o.strip() for o in raw_str.split(",") if o.strip()]
         # Disallow '*' wildcard when credentials are enabled
-        cleaned = [o.rstrip("/") for o in raw if o and o != "*"]
+        cleaned = []
+        for origin in raw:
+            normalized = str(origin).strip().strip("\"'").rstrip("/")
+            if normalized and normalized != "*":
+                cleaned.append(normalized)
         return cleaned or ["http://localhost:3000", "http://127.0.0.1:3000"]
+
+    @property
+    def cors_origin_regex(self) -> Optional[str]:
+        """Optional regex for dynamic frontend origins (e.g. Vercel preview URLs)."""
+        if not self.ALLOWED_ORIGIN_REGEX:
+            return None
+        cleaned = self.ALLOWED_ORIGIN_REGEX.strip().strip("\"'")
+        return cleaned or None
 
     @property
     def is_sqlite(self) -> bool:

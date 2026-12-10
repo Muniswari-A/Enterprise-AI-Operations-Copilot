@@ -1,11 +1,12 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { TokenResponse } from '../types';
 
-// Resolve base API URL without duplicate slashes:
-// 1. If VITE_API_URL is configured (e.g. "https://api.onrender.com"), strip trailing slashes and append /api/v1.
+// Resolve base API URL cleanly without duplicate slashes or duplicate /api/v1:
+// 1. If VITE_API_URL is configured (e.g. "https://api.onrender.com"), strip accidental quotes,
+//    trailing slashes, and an optional trailing "/api/v1" before appending "/api/v1".
 // 2. If VITE_API_URL is omitted or empty (local dev), fallback to '/api/v1' to leverage the Vite proxy seamlessly.
-const rawApiUrl = (import.meta.env.VITE_API_URL || '').trim();
-const normalizedHost = rawApiUrl.replace(/\/+$/, '');
+const rawApiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/^["']+|["']+$/g, '').trim();
+const normalizedHost = rawApiUrl.replace(/\/+$/, '').replace(/\/api\/v1$/i, '');
 export const API_BASE_URL = normalizedHost ? `${normalizedHost}/api/v1` : '/api/v1';
 
 export const apiClient = axios.create({
@@ -130,6 +131,9 @@ apiClient.interceptors.response.use(
 
 export const formatApiError = (error: unknown): string => {
   if (axios.isAxiosError(error)) {
+    if (!error.response) {
+      return `Network Error: Unable to reach the backend API (${API_BASE_URL}). Verify VITE_API_URL, Render backend status, and backend CORS ALLOWED_ORIGINS.`;
+    }
     const detail = error.response?.data?.detail;
     if (typeof detail === 'string') {
       return detail;

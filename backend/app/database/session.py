@@ -33,8 +33,10 @@ def create_db_engine(database_url: str | None = None, echo: bool | None = None) 
         connect_args["check_same_thread"] = False
         engine_kwargs["connect_args"] = connect_args
     else:
-        # PostgreSQL / production pool configurations
+        # PostgreSQL / Neon serverless pool configurations
         engine_kwargs["pool_pre_ping"] = True
+        engine_kwargs["pool_recycle"] = 300
+        engine_kwargs["pool_timeout"] = 30
         engine_kwargs["pool_size"] = 10
         engine_kwargs["max_overflow"] = 20
 
