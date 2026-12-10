@@ -118,3 +118,69 @@ def test_database_operational_error_returns_503_with_cors_headers():
         assert res.headers.get("access-control-allow-origin") == "http://localhost:3000"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_operational_error_diagnostic_logging_and_secret_redaction(caplog, monkeypatch):
+    """Verify 503 diagnostic logs capture SQLSTATE, class, category, and redact secrets."""
+    import logging
+    from fastapi.testclient import TestClient
+    from sqlalchemy.exc import OperationalError
+    from app.main import app, _extract_db_error_diagnostics
+    from app.database.session import get_db
+
+    # Alembic env.py calls logging.config.fileConfig() with disable_existing_loggers=True
+    # in earlier migration tests, which disables app.main's logger unless re-enabled here.
+    app_main_logger = logging.getLogger("app.main")
+    monkeypatch.setattr(app_main_logger, "disabled", False)
+
+    class FakePsycopgError(Exception):
+        sqlstate = "28P01"
+
+    driver_exc = FakePsycopgError(
+        'connection failed for user "secret_admin" using '
+        "postgresql://secret_admin:SuperSecretPass99@ep-pooler.neon.tech/neondb?sslmode=require "
+        "password=SuperSecretPass99 Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig "
+        "password authentication failed"
+    )
+
+    def _failing_db():
+        raise OperationalError("SELECT * FROM users WHERE email = :email", {"email": "a@b.com"}, driver_exc)
+        yield  # pragma: no cover
+
+    app.dependency_overrides[get_db] = _failing_db
+    try:
+        with caplog.at_level(logging.ERROR, logger="app.main"):
+            client = TestClient(app, raise_server_exceptions=False)
+            res = client.post(
+                "/api/v1/auth/login",
+                headers={"Origin": "http://localhost:3000"},
+                json={"email": "test@enterprise.com", "password": "Password@123"},
+            )
+        assert res.status_code == 503
+        assert res.headers.get("access-control-allow-origin") == "http://localhost:3000"
+        assert "category=authentication_failure" in caplog.text
+        assert "sqlstate=28P01" in caplog.text
+        assert "FakePsycopgError" in caplog.text
+        assert "[REDACTED_DB_URL]" in caplog.text
+        assert 'for user "[REDACTED]"' in caplog.text
+        assert "password=[REDACTED]" in caplog.text
+        assert "Bearer [REDACTED]" in caplog.text
+        assert "secret_admin" not in caplog.text
+        assert "SuperSecretPass99" not in caplog.text
+        assert "eyJhbGciOiJIUzI1NiJ9" not in caplog.text
+    finally:
+        app.dependency_overrides.clear()
+
+    # Verify remaining failure classifications
+    assert _extract_db_error_diagnostics(
+        OperationalError("SELECT 1", {}, Exception("getaddrinfo failed: Name or service not known"))
+    )["category"] == "dns_or_network_failure"
+    assert _extract_db_error_diagnostics(
+        OperationalError("SELECT 1", {}, Exception("connection to server failed: timeout expired"))
+    )["category"] == "timeout"
+    assert _extract_db_error_diagnostics(
+        OperationalError("SELECT 1", {}, Exception("SSL connection has been closed unexpectedly"))
+    )["category"] == "ssl_failure"
+    assert _extract_db_error_diagnostics(
+        OperationalError("SELECT 1", {}, Exception("compute endpoint is currently suspended"))
+    )["category"] == "database_unavailable"
