@@ -186,3 +186,140 @@ def test_get_db_rolls_back_on_exception(monkeypatch):
         gen.throw(RuntimeError("boom"))
 
     assert events == ["rollback", "close"]
+
+
+class TestNeonDynamicIPv4Resolution:
+    """Verify dynamic AF_INET hostaddr injection for remote Neon hosts without pinning IPs."""
+
+    def test_neon_do_connect_injects_dynamic_ipv4_and_preserves_host_and_params(self, monkeypatch):
+        """Each new physical connection resolves AF_INET dynamically while retaining host for TLS/SNI."""
+        import socket
+        from sqlalchemy.engine import make_url
+        from sqlalchemy.dialects.postgresql.psycopg import PGDialect_psycopg
+
+        resolved_ips = iter(["198.51.100.10", "198.51.100.20"])
+        captured_cparams = []
+
+        def fake_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+            assert family == socket.AF_INET
+            assert type == socket.SOCK_STREAM
+            assert port == 5432
+            assert host == "ep-example-pooler.c-8.us-east-2.aws.neon.tech"
+            ip = next(resolved_ips)
+            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, port))]
+
+        def fake_dialect_connect(*cargs, **cparams):
+            captured_cparams.append(dict(cparams))
+            raise RuntimeError("stop-before-network")
+
+        monkeypatch.setattr("app.database.session.socket.getaddrinfo", fake_getaddrinfo)
+
+        url = (
+            "postgresql+psycopg://neon_user:neon_pass@ep-example-pooler.c-8.us-east-2.aws.neon.tech:5432/"
+            "neondb?sslmode=require&channel_binding=require"
+        )
+        engine = create_db_engine(database_url=url)
+        monkeypatch.setattr(engine.dialect, "connect", fake_dialect_connect)
+        try:
+            for expected_ip in ("198.51.100.10", "198.51.100.20"):
+                with pytest.raises(RuntimeError, match="stop-before-network"):
+                    engine.connect()
+                latest = captured_cparams[-1]
+                assert latest["hostaddr"] == expected_ip
+                assert latest["host"] == "ep-example-pooler.c-8.us-east-2.aws.neon.tech"
+                assert latest["port"] == 5432
+                assert latest["dbname"] == "neondb"
+                assert latest["user"] == "neon_user"
+                assert latest["password"] == "neon_pass"
+                assert latest["sslmode"] == "require"
+                assert latest["channel_binding"] == "require"
+                assert latest["connect_timeout"] == 10
+        finally:
+            engine.dispose()
+
+        # Confirm connect_args passed at engine creation does not pin a static hostaddr
+        ca, cp = PGDialect_psycopg().create_connect_args(make_url(url))
+        assert "hostaddr" not in cp
+
+    def test_session_module_contains_no_hardcoded_remote_ipv4(self):
+        """Verify session.py does not hardcode any non-loopback IPv4 address literals."""
+        import pathlib
+        import re
+        import app.database.session as session_mod
+
+        source = pathlib.Path(session_mod.__file__).read_text(encoding="utf-8")
+        ip_literals = re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", source)
+        assert set(ip_literals) <= {"127.0.0.1"}
+
+    def test_neon_dns_resolution_failure_raises_safe_operational_error(self, monkeypatch):
+        """DNS resolution failures raise sanitized OperationalError without exposing credentials."""
+        import socket
+        from sqlalchemy.exc import OperationalError
+        from app.main import _extract_db_error_diagnostics
+
+        def failing_getaddrinfo(*args, **kwargs):
+            raise socket.gaierror(-2, "secret_user postgresql://u:SecretPass99@ep-bad.neon.tech/neondb failed")
+
+        monkeypatch.setattr("app.database.session.socket.getaddrinfo", failing_getaddrinfo)
+
+        engine = create_db_engine(
+            database_url="postgresql+psycopg://secret_user:SecretPass99@ep-example.us-east-2.aws.neon.tech/neondb?sslmode=require"
+        )
+        try:
+            with pytest.raises(OperationalError) as exc_info:
+                engine.connect()
+            diag = _extract_db_error_diagnostics(exc_info.value)
+            assert diag["category"] == "dns_or_network_failure"
+            assert "secret_user" not in diag["detail"]
+            assert "SecretPass99" not in diag["detail"]
+            assert "ep-bad.neon.tech" not in diag["detail"]
+        finally:
+            engine.dispose()
+
+        monkeypatch.setattr("app.database.session.socket.getaddrinfo", lambda *a, **kw: [])
+        engine2 = create_db_engine(
+            database_url="postgresql+psycopg://u:p@ep-example.us-east-2.aws.neon.tech/neondb?sslmode=require"
+        )
+        try:
+            with pytest.raises(OperationalError) as exc_info2:
+                engine2.connect()
+            diag2 = _extract_db_error_diagnostics(exc_info2.value)
+            assert diag2["category"] == "dns_or_network_failure"
+        finally:
+            engine2.dispose()
+
+    @pytest.mark.parametrize(
+        "non_neon_host",
+        [None, "", "localhost", "127.0.0.1", "::1", "10.0.0.5", "postgres.internal.example.com"],
+    )
+    def test_sqlite_localhost_and_non_neon_hosts_unaffected(self, monkeypatch, non_neon_host, test_db_url):
+        """SQLite, localhost, IP literals, and non-Neon hosts must bypass IPv4 hostaddr injection."""
+        from types import SimpleNamespace
+        from app.database.session import resolve_neon_ipv4_hostaddr
+
+        called = False
+
+        def fail_if_called(*args, **kwargs):
+            nonlocal called
+            called = True
+            raise AssertionError("socket.getaddrinfo should not run for non-Neon hosts")
+
+        monkeypatch.setattr("app.database.session.socket.getaddrinfo", fail_if_called)
+
+        # Direct listener check for non-Neon PostgreSQL hosts
+        cparams = {"host": non_neon_host, "port": 5432} if non_neon_host is not None else {"port": 5432}
+        resolve_neon_ipv4_hostaddr(SimpleNamespace(name="postgresql"), None, [], cparams)
+        assert "hostaddr" not in cparams
+        assert called is False
+
+        # SQLite listener + live connection check
+        sqlite_params = {"database": "test.db"}
+        resolve_neon_ipv4_hostaddr(SimpleNamespace(name="sqlite"), None, [], sqlite_params)
+        assert "hostaddr" not in sqlite_params
+
+        sqlite_engine = create_db_engine(database_url=test_db_url)
+        try:
+            with sqlite_engine.connect() as conn:
+                assert conn.execute(text("SELECT 1")).scalar() == 1
+        finally:
+            sqlite_engine.dispose()
